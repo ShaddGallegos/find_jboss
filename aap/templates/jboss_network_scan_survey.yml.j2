@@ -1,0 +1,69 @@
+---
+name: JBoss Network Scan
+description: Provide the network and SSH settings for this scan. Prefer the Job Template's Machine Credential for its SSH user and private key.
+spec:
+  - question_name: Target network CIDR
+    question_description: Network to discover with nmap, for example 10.34.95.0/24.
+    required: true
+    type: text
+    variable: jboss_scan_network_cidr
+    default: "{{ aap_default_network_cidr }}"
+    min: 1
+    max: 43
+
+  - question_name: SSH user
+    question_description: User used for the SSH probe. It must match an account accepted by the target systems.
+    required: true
+    type: text
+    variable: jboss_scan_ssh_user
+    default: "{{ aap_default_ssh_user }}"
+    min: 1
+    max: 128
+
+  - question_name: SSH port
+    question_description: TCP port used by SSH on discovered hosts.
+    required: true
+    type: integer
+    variable: jboss_scan_ssh_port
+    default: "22"
+    min: 1
+    max: 65535
+
+  - question_name: SSH connection timeout (seconds)
+    question_description: Maximum time to wait for an SSH connection or port probe.
+    required: true
+    type: integer
+    variable: jboss_scan_connect_timeout
+    default: "5"
+    min: 1
+    max: 120
+
+  - question_name: Require SSH port to be open
+    question_description: Skip a host when its configured SSH port is closed before attempting SSH.
+    required: true
+    type: multiplechoice
+    variable: jboss_scan_require_ssh_port_open
+    default: "true"
+    choices: |-
+      true
+      false
+
+  - question_name: Extra SSH options
+    question_description: Optional ssh command options, such as -o ProxyJump=bastion.example.com.
+    required: false
+    type: textarea
+    variable: jboss_scan_extra_ssh_options
+    default: ""
+    min: 0
+    max: 1024
+{% if aap_enable_private_key_survey | bool %}
+
+  - question_name: SSH private key (not recommended)
+    question_description: Use an AAP Machine Credential instead whenever possible. This masked prompt is only for exceptional cases.
+    required: false
+    type: password
+    variable: jboss_scan_ssh_private_key
+    default: ""
+    min: 0
+    max: 32768
+{% endif %}

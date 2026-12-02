@@ -83,13 +83,29 @@ Change SSH timeout and port:
 
 Defaults are defined in roles/jboss_network_scan/defaults/main.yml.
 
-- jboss_scan_network_cidr: 192.168.0.0/24
+- jboss_scan_network_cidr: 10.34.95.0/24
 - jboss_scan_ssh_user: current shell user
 - jboss_scan_ssh_port: 22
 - jboss_scan_ssh_private_key: empty
 - jboss_scan_connect_timeout: 5
 - jboss_scan_require_ssh_port_open: true
 - jboss_scan_extra_ssh_options: empty
+
+## AAP launch prompts
+
+Run `aap/configure_jboss_network_scan_template.yml` with the `awx.awx` collection and controller credentials to create or update a **JBoss Network Scan** Job Template. Its launch survey prompts for the network CIDR, SSH user, SSH port, connection timeout, SSH-port probe behavior, and optional SSH options.
+
+Pass the controller objects at runtime, for example:
+
+```bash
+ansible-playbook aap/configure_jboss_network_scan_template.yml \
+  -e aap_organization='Default' \
+  -e aap_inventory='Linux Inventory' \
+  -e aap_project='find_jboss' \
+  -e '{"aap_machine_credentials": ["JBoss SSH"]}'
+```
+
+Use an AAP **Machine Credential** for the SSH private key. If an environment requires a masked launch-time private-key field, add `-e aap_enable_private_key_survey=true`; do not enable it unless required. Controller surveys pass their answers to the job as extra variables, and survey-enabled variables can be supplied by a schedule as fixed extra data. [AAP/AWX survey documentation](https://docs.ansible.com/projects/awx/en/24.6.1/userguide/job_templates.html#surveys) and the [`awx.awx.job_template` module reference](https://docs.ansible.com/projects/ansible/13/collections/awx/awx/job_template_module.html) describe those behaviors.
 
 ## How to read results
 
@@ -137,4 +153,5 @@ Permission denied during SSH checks:
 - `2026-12-02T14:58:23Z` — Requested by: user — Change: add a JBoss dashboard, PDF reports, history, and process users — Synopsis: Documented the per-process user inventory field and the local scan-history/dashboard workflow.
 - `2026-12-02T15:05:31Z` — Requested by: user — Change: add dashboard and PDF templates — Synopsis: Documented the reusable daily, weekly, monthly, and historical report templates.
 - `2026-12-02T15:36:46Z` — Requested by: user — Change: add Inspected image.png below the README title — Synopsis: Embedded the repository image immediately below the main title.
+- `2026-12-02T15:59:52Z` — Requested by: user — Change: make scan settings launch prompts in an AAP template — Synopsis: Documented the controller Job Template survey and secure Machine Credential workflow.
 # find_jboss

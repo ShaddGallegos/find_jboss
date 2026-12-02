@@ -1,0 +1,39 @@
+---
+# Run this playbook from a controller configuration project or from a host that
+# has the awx.awx collection plus CONTROLLER_HOST, CONTROLLER_USERNAME, and
+# CONTROLLER_PASSWORD (or another supported controller authentication method).
+- name: Configure the JBoss network scan Job Template and launch survey
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  vars:
+    aap_organization: "Default"
+    aap_inventory: "Demo Inventory"
+    aap_project: "find_jboss"
+    aap_job_template_name: "JBoss Network Scan"
+    aap_machine_credentials: []
+    aap_default_network_cidr: "10.34.95.0/24"
+    aap_default_ssh_user: "admin"
+    aap_enable_private_key_survey: false
+    aap_survey_template_path: "{{ playbook_dir }}/templates/jboss_network_scan_survey.yml.j2"
+
+  tasks:
+    - name: Render the JBoss scan launch survey
+      ansible.builtin.set_fact:
+        aap_jboss_scan_survey: "{{ lookup('template', aap_survey_template_path) | from_yaml }}"
+
+    - name: Create or update the JBoss network scan Job Template
+      awx.awx.job_template:
+        name: "{{ aap_job_template_name }}"
+        description: "Discover JBoss, EAP, and WildFly systems with per-IP hardware inventory."
+        organization: "{{ aap_organization }}"
+        inventory: "{{ aap_inventory }}"
+        project: "{{ aap_project }}"
+        playbook: "playbooks/scan_jboss_network.yml"
+        job_type: run
+        credentials: "{{ aap_machine_credentials }}"
+        ask_variables_on_launch: false
+        survey_enabled: true
+        survey_spec: "{{ aap_jboss_scan_survey }}"
+        state: present
