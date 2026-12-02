@@ -13,3 +13,9 @@ jboss_scan_require_ssh_port_open: true
 
 # Optional additional SSH options.
 jboss_scan_extra_ssh_options: ""
+
+# Local scanner-host history used by the HTML dashboard. Set to false to leave
+# the existing scan-only behavior unchanged.
+jboss_scan_write_history: true
+jboss_scan_report_directory: "{{ playbook_dir }}/../reports"
+jboss_scan_history_file: "{{ jboss_scan_report_directory }}/jboss_scan_history.json"

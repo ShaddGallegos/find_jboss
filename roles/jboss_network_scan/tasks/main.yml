@@ -14,7 +14,9 @@
 
 - name: Build discovered host list
   ansible.builtin.set_fact:
-    jboss_discovered_hosts: "{{ jboss_live_scan.stdout_lines | default([]) }}"
+    # nmap normally emits each address once.  Keep the unique filter here so a
+    # repeated address can never inflate the JBoss or hardware totals.
+    jboss_discovered_hosts: "{{ jboss_live_scan.stdout_lines | default([]) | unique | list }}"
 
 - name: Show discovered hosts
   ansible.builtin.debug:
@@ -28,6 +30,7 @@
     jboss_hosts_with_artifacts: []
     jboss_hosts_without_artifacts: []
     jboss_hosts_unreachable: []
+    jboss_instances: []
 
 - name: Check JBoss artifacts on discovered hosts
   ansible.builtin.shell: |
@@ -55,29 +58,68 @@
       found=0
       reason=""
 
-      if rpm -qa 2>/dev/null | grep -Eiq "jboss|eap"; then
+      if rpm -qa 2>/dev/null | grep -Eiq "jboss|eap|wildfly"; then
         found=1
         reason="rpm"
       fi
 
-      if pgrep -fa "jboss|org.jboss" >/dev/null 2>&1; then
+      jboss_pids="$(pgrep -f "jboss|org\\.jboss|wildfly" 2>/dev/null || true)"
+      jboss_instance_count="$(printf "%s\\n" "$jboss_pids" | awk "NF { count++ } END { print count + 0 }")"
+      jboss_users="$(for pid in $jboss_pids; do
+        ps -o user= -p "$pid" 2>/dev/null
+      done | awk "NF && !seen[\$0]++" | paste -sd, -)"
+      jboss_process_users="$(for pid in $jboss_pids; do
+        ps -o pid= -o user= -p "$pid" 2>/dev/null
+      done | awk "NF { printf \"%s%s:%s\", separator, \$1, \$2; separator=\",\" }")"
+
+      if [ "$jboss_instance_count" -gt 0 ]; then
         found=1
         reason="${reason:+$reason,}process"
       fi
 
-      if systemctl list-unit-files 2>/dev/null | grep -Eiq "jboss|eap"; then
+      if systemctl list-unit-files 2>/dev/null | grep -Eiq "jboss|eap|wildfly"; then
         found=1
         reason="${reason:+$reason,}service"
       fi
 
-      if [ -d /opt/jboss ] || [ -d /opt/rh/eap7 ] || [ -d /opt/rh/eap8 ] || [ -d /usr/share/jbossas ]; then
+      if [ -d /opt/jboss ] || [ -d /opt/wildfly ] || [ -d /opt/rh/eap7 ] || [ -d /opt/rh/eap8 ] || [ -d /usr/share/jbossas ]; then
         found=1
         reason="${reason:+$reason,}filesystem"
       fi
 
       if [ "$found" -eq 1 ]; then
+        system_serial="$(cat /sys/class/dmi/id/product_serial 2>/dev/null || true)"
+        if [ -z "$system_serial" ] && command -v dmidecode >/dev/null 2>&1; then
+          system_serial="$(dmidecode -s system-serial-number 2>/dev/null || true)"
+        fi
+        system_serial="$(printf "%s" "${system_serial:-unknown}" | tr "\\r\\n" "  " | sed "s/|/_/g")"
+
+        # The remote command is single-quoted by the local ssh invocation;
+        # use a double-quoted awk program and escape its field references.
+        cpu_topology="$(lscpu -p=SOCKET,CORE 2>/dev/null | awk -F, "
+          \$1 !~ /^#/ && \$1 != \"\" && \$2 != \"\" {
+            sockets[\$1] = 1
+            cores[\$1 SUBSEP \$2] = 1
+          }
+          END {
+            for (socket in sockets) socket_count++
+            for (core in cores) core_count++
+            print socket_count + 0, core_count + 0
+          }
+        ")"
+        cpu_sockets="${cpu_topology%% *}"
+        cpu_cores="${cpu_topology##* }"
+        cpu_threads="$(getconf _NPROCESSORS_ONLN 2>/dev/null || nproc 2>/dev/null || echo 0)"
+
         echo "SCAN_STATUS=jboss"
         echo "SCAN_REASON=${reason}"
+        echo "JBOSS_INSTANCE_COUNT=${jboss_instance_count}"
+        echo "JBOSS_USERS=${jboss_users:-unknown}"
+        echo "JBOSS_PROCESS_USERS=${jboss_process_users:-unknown}"
+        echo "SYSTEM_SERIAL=${system_serial}"
+        echo "CPU_SOCKETS=${cpu_sockets:-0}"
+        echo "CPU_CORES=${cpu_cores:-0}"
+        echo "CPU_THREADS=${cpu_threads:-0}"
       else
         echo "SCAN_STATUS=clean"
       fi
@@ -99,12 +141,102 @@
   loop_control:
     label: "{{ item.item }}"
 
+- name: Build unique JBoss instance inventory
+  ansible.builtin.set_fact:
+    jboss_instances: "{{ jboss_instances + [ {
+      'ip': item.item,
+      'detection': (item.stdout | regex_findall('(?m)^SCAN_REASON=([^\\n]+)$') | first | default('unknown', true)),
+      'running_instances': (item.stdout | regex_findall('(?m)^JBOSS_INSTANCE_COUNT=([0-9]+)$') | first | default('0', true) | int),
+      'jboss_users': (item.stdout | regex_findall('(?m)^JBOSS_USERS=([^\\n]+)$') | first | default('unknown', true)),
+      'jboss_process_users': (item.stdout | regex_findall('(?m)^JBOSS_PROCESS_USERS=([^\\n]+)$') | first | default('unknown', true)),
+      'system_serial': (item.stdout | regex_findall('(?m)^SYSTEM_SERIAL=([^\\n]+)$') | first | default('unknown', true)),
+      'cpu_sockets': (item.stdout | regex_findall('(?m)^CPU_SOCKETS=([0-9]+)$') | first | default('0', true) | int),
+      'cpu_cores': (item.stdout | regex_findall('(?m)^CPU_CORES=([0-9]+)$') | first | default('0', true) | int),
+      'logical_cpus': (item.stdout | regex_findall('(?m)^CPU_THREADS=([0-9]+)$') | first | default('0', true) | int)
+    } ] }}"
+  loop: "{{ jboss_host_checks.results | default([]) }}"
+  when: "'SCAN_STATUS=jboss' in item.stdout"
+  loop_control:
+    label: "{{ item.item }}"
+
+- name: Print JBoss instance inventory
+  ansible.builtin.debug:
+    msg: >-
+      IP={{ item.ip }} | running JBoss processes={{ item.running_instances }} |
+      JBoss process user(s)={{ item.jboss_process_users }} | detected by={{ item.detection }} |
+      serial={{ item.system_serial }} |
+      CPU sockets={{ item.cpu_sockets }} | physical cores={{ item.cpu_cores }} |
+      logical CPUs={{ item.logical_cpus }}
+  loop: "{{ jboss_instances }}"
+  loop_control:
+    label: "{{ item.ip }}"
+
+- name: Ensure local report directory exists
+  ansible.builtin.file:
+    path: "{{ jboss_scan_report_directory }}"
+    state: directory
+    mode: "0750"
+  when: jboss_scan_write_history | bool
+
+- name: Check for existing JBoss scan history
+  ansible.builtin.stat:
+    path: "{{ jboss_scan_history_file }}"
+  register: jboss_scan_history_stat
+  when: jboss_scan_write_history | bool
+
+- name: Read existing JBoss scan history
+  ansible.builtin.slurp:
+    src: "{{ jboss_scan_history_file }}"
+  register: jboss_scan_history_content
+  when:
+    - jboss_scan_write_history | bool
+    - jboss_scan_history_stat.stat.exists
+
+- name: Initialize empty JBoss scan history
+  ansible.builtin.set_fact:
+    jboss_scan_history: []
+  when:
+    - jboss_scan_write_history | bool
+    - not jboss_scan_history_stat.stat.exists
+
+- name: Load existing JBoss scan history
+  ansible.builtin.set_fact:
+    jboss_scan_history: "{{ (jboss_scan_history_content.content | b64decode | from_json).scans | default([], true) }}"
+  when:
+    - jboss_scan_write_history | bool
+    - jboss_scan_history_stat.stat.exists
+
+- name: Build current JBoss scan record
+  ansible.builtin.set_fact:
+    jboss_scan_record:
+      scanned_at: "{{ lookup('pipe', 'date -u +%Y-%m-%dT%H:%M:%SZ') }}"
+      network: "{{ jboss_scan_network_cidr }}"
+      summary:
+        unique_jboss_ips: "{{ jboss_instances | length }}"
+        running_jboss_processes: "{{ jboss_instances | map(attribute='running_instances') | sum(start=0) }}"
+        unique_system_serials: "{{ jboss_instances | map(attribute='system_serial') | reject('equalto', 'unknown') | unique | list | length }}"
+        cpu_sockets: "{{ jboss_instances | map(attribute='cpu_sockets') | sum(start=0) }}"
+        physical_cpu_cores: "{{ jboss_instances | map(attribute='cpu_cores') | sum(start=0) }}"
+      instances: "{{ jboss_instances }}"
+  when: jboss_scan_write_history | bool
+
+- name: Save JBoss scan history for dashboard reporting
+  ansible.builtin.copy:
+    dest: "{{ jboss_scan_history_file }}"
+    content: "{{ {'schema_version': 1, 'scans': jboss_scan_history + [jboss_scan_record]} | to_nice_json }}\n"
+    mode: "0640"
+  when: jboss_scan_write_history | bool
+
 - name: Print JBoss artifact scan summary
   ansible.builtin.debug:
     msg:
       - "JBoss scan summary for {{ jboss_scan_network_cidr }}"
       - "Total discovered hosts: {{ jboss_discovered_hosts | length }}"
-      - "Hosts with JBoss artifacts: {{ jboss_hosts_with_artifacts | length }}"
+      - "Unique IPs with JBoss artifacts: {{ jboss_instances | length }}"
+      - "Running JBoss processes: {{ jboss_instances | map(attribute='running_instances') | sum(start=0) }}"
+      - "Unique system serial numbers: {{ jboss_instances | map(attribute='system_serial') | reject('equalto', 'unknown') | unique | list | length }}"
+      - "CPU sockets across JBoss systems: {{ jboss_instances | map(attribute='cpu_sockets') | sum(start=0) }}"
+      - "Physical CPU cores across JBoss systems: {{ jboss_instances | map(attribute='cpu_cores') | sum(start=0) }}"
       - "Hosts without JBoss artifacts: {{ jboss_hosts_without_artifacts | length }}"
       - "Hosts unreachable via SSH: {{ jboss_hosts_unreachable | length }}"
-      - "JBoss hosts: {{ (jboss_hosts_with_artifacts | length > 0) | ternary(jboss_hosts_with_artifacts | join(', '), 'none') }}"
+      - "JBoss IPs: {{ (jboss_instances | length > 0) | ternary(jboss_instances | map(attribute='ip') | join(', '), 'none') }}"

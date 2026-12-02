@@ -1,19 +1,30 @@
 # Find JBoss Network Scanner
 
-This project scans a network segment and reports how many discovered systems appear to have Red Hat JBoss or EAP artifacts.
+![Inspected image](<Inspected image.png>)
+
+This project scans a network segment and inventories systems that appear to run or contain Red Hat JBoss, EAP, or WildFly artifacts. Each discovered IP address is counted only once.
 
 ## What this does
 
 - Discovers live hosts in a target CIDR using nmap.
 - Attempts SSH checks against each discovered host.
-- Detects JBoss/EAP artifacts by checking:
+- Detects JBoss/EAP/WildFly artifacts by checking:
   - installed packages
   - running processes
   - systemd unit names
   - common install directories
+- For every matching unique IP, reports:
+  - running JBoss process count
+  - JBoss process user for every matched process (`PID:USER`)
+  - system serial number
+  - physical CPU socket count
+  - physical CPU core count
+  - logical CPU count (for reference)
 - Prints a summary including:
   - total discovered hosts
-  - hosts with JBoss artifacts
+  - unique IPs with JBoss artifacts
+  - total running JBoss processes
+  - unique system serial numbers, CPU sockets, and physical CPU cores across JBoss systems
   - hosts without JBoss artifacts
   - hosts unreachable via SSH
   - list of hosts where JBoss artifacts were found
@@ -88,9 +99,19 @@ At the end of the run, look for the summary block labeled:
 
 The most important line for your goal is:
 
-- Hosts with JBoss artifacts: <count>
+- Unique IPs with JBoss artifacts: <count>
 
-That value is the number of discovered systems where JBoss signals were detected.
+That value is the number of discovered systems where JBoss signals were detected, deduplicated by IP address. A machine with several JBoss JVMs still has one inventory row; its `running JBoss processes` value shows the process count.
+
+`CPU sockets` and `physical cores` are derived from `lscpu` topology. `logical CPUs` includes hyperthreads. System serial numbers are read from DMI when permissions and hardware expose them; unavailable serials are shown as `unknown` and excluded from the unique-serial total.
+
+## Dashboard and history
+
+Each scan writes or appends a timestamped record to `reports/jboss_scan_history.json` by default. Open `dashboard_site/dist/index.html` through a web server, then use **Import history JSON** to load that file. The dashboard stores the imported data in the browser, supports daily, weekly, monthly, and custom date-range views, and its report buttons open the browser print dialog so the selected report can be saved as a PDF.
+
+Reusable daily, weekly, monthly, and historical PDF HTML layouts are in `dashboard_site/templates/pdf/`. The live dashboard applies the equivalent printable layout when a **Save … PDF** button is selected.
+
+Set `jboss_scan_write_history=false` to disable creation of the local history file. The report location is configurable with `jboss_scan_report_directory` or `jboss_scan_history_file`.
 
 ## Troubleshooting
 
@@ -110,4 +131,10 @@ Permission denied during SSH checks:
 
 - Use a user with enough privileges to inspect services/processes/packages.
 - Consider adding sudo logic in the role if your environment requires it.
+
+## Edit history
+
+- `2026-12-02T14:58:23Z` — Requested by: user — Change: add a JBoss dashboard, PDF reports, history, and process users — Synopsis: Documented the per-process user inventory field and the local scan-history/dashboard workflow.
+- `2026-12-02T15:05:31Z` — Requested by: user — Change: add dashboard and PDF templates — Synopsis: Documented the reusable daily, weekly, monthly, and historical report templates.
+- `2026-12-02T15:36:46Z` — Requested by: user — Change: add Inspected image.png below the README title — Synopsis: Embedded the repository image immediately below the main title.
 # find_jboss
